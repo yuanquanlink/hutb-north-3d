@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { SAT_META } from "../data/campusLayout";
 import { PBRLibrary } from "../materials/pbrLibrary";
+import { CampusAssetPack, extractMeshes } from "../core/gltfAssets";
+import { patchAerialFogAndGrime } from "../core/shaders";
 
 export class CampusWater {
   public group = new THREE.Group();
@@ -16,19 +18,24 @@ export class CampusWater {
   };
   private reflectors: Array<{ mesh: Reflector; center: THREE.Vector3; maxDist: number }> = [];
 
-  constructor(scene: THREE.Scene, pbr: PBRLibrary, setupCSM: (m: THREE.Material) => void) {
+  constructor(
+    scene: THREE.Scene,
+    pbr: PBRLibrary,
+    assets: CampusAssetPack,
+    setupCSM: (m: THREE.Material) => void
+  ) {
     this.group.name = "WaterAndBridges";
     this.uniforms = {
       uTime: { value: 0 },
-      uSunDir: { value: new THREE.Vector3(0.55, 0.62, 0.56).normalize() },
-      uSunColor: { value: new THREE.Color(0xfff1d6) },
-      uSkyColor: { value: new THREE.Color(0xaed3f5) },
-      uDeepColor: { value: new THREE.Color(0x13382c) },
-      uShallowColor: { value: new THREE.Color(0x2d5e48) },
+      uSunDir: { value: new THREE.Vector3(-0.7, 0.22, -0.65).normalize() },
+      uSunColor: { value: new THREE.Color(0xffb464) },
+      uSkyColor: { value: new THREE.Color(0xec9c64) },
+      uDeepColor: { value: new THREE.Color(0x0c1e1d) },
+      uShallowColor: { value: new THREE.Color(0x1f3b32) },
       uNormalMap: { value: pbr.waterNormal },
     };
 
-    // 半透明动态波纹 + 菲涅耳着色层，叠在实时平面 Reflector 之上 → 真实倒影红绸雕塑、拱桥与蓝天！
+    // Photorealistic multi-octave reflective water overlay (inspired by 《临湘：未书篇》 33天 & 44天!)
     const overlayMat = new THREE.ShaderMaterial({
       uniforms: this.uniforms,
       transparent: true,
@@ -52,47 +59,54 @@ export class CampusWater {
         varying vec3 vWorldPos;
 
         void main() {
-          vec2 p = vWorldPos.xz * 0.05;
-          vec3 n1 = texture2D(uNormalMap, p + vec2(uTime * 0.036, uTime * 0.025)).xyz * 2.0 - 1.0;
-          vec3 n2 = texture2D(uNormalMap, p * 1.9 - vec2(uTime * 0.028, -uTime * 0.042)).xyz * 2.0 - 1.0;
-          vec3 N = normalize(vec3((n1.x + n2.x) * 0.14, 1.0, (n1.y + n2.y) * 0.14));
+          vec2 p = vWorldPos.xz;
+          // 4-octave counter-drifting capillary ripples + wind streaks
+          vec3 n1 = texture2D(uNormalMap, p * 0.042 + vec2(uTime * 0.028, uTime * 0.019)).xyz * 2.0 - 1.0;
+          vec3 n2 = texture2D(uNormalMap, p * 0.089 - vec2(uTime * 0.022, -uTime * 0.031)).xyz * 2.0 - 1.0;
+          vec3 n3 = texture2D(uNormalMap, p * 0.21 + vec2(-uTime * 0.045, uTime * 0.036)).xyz * 2.0 - 1.0;
+          vec3 N = normalize(vec3((n1.x * 0.5 + n2.x * 0.35 + n3.x * 0.25) * 0.24, 1.0, (n1.y * 0.5 + n2.y * 0.35 + n3.y * 0.25) * 0.24));
+
           vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 L = normalize(uSunDir);
           float ndv = clamp(dot(N, V), 0.0, 1.0);
-          float fresnel = pow(1.0 - ndv, 2.8);
+          float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.2);
 
-          vec3 H = normalize(uSunDir + V);
-          float spec = pow(max(dot(N, H), 0.0), 220.0) * 1.35;
+          // Blazing shimmering sunset glitter path across rippled lake troughs!
+          vec3 H = normalize(L + V);
+          float specTight = pow(max(dot(N, H), 0.0), 340.0) * 3.6;
+          float specBroad = pow(max(dot(N, H), 0.0), 38.0) * 0.36;
 
-          vec3 body = mix(uDeepColor, uShallowColor, 0.35 + 0.2 * n1.x);
-          vec3 col = mix(body, uSkyColor * 0.85, fresnel * 0.45) + uSunColor * spec;
-          // 适度透明使下方 Reflector 镜面倒影清晰透出（如实拍金梭湖满月倒影与红绸倒影）
-          float alpha = mix(0.54, 0.30, fresnel);
+          vec3 body = mix(uDeepColor, uShallowColor, clamp(0.32 + 0.26 * n1.x + 0.14 * n2.y, 0.0, 1.0));
+          vec3 skyRefl = mix(uSkyColor * 0.65, uSunColor * 0.95, pow(max(dot(reflect(-V, N), L), 0.0), 4.0) * 0.5);
+          vec3 col = mix(body, skyRefl, fresnel * 0.52) + uSunColor * (specTight + specBroad);
+
+          // Keep Fresnel alpha transparent enough at oblique angles so planar Reflector shines through clearly!
+          float alpha = mix(0.62, 0.24, fresnel);
           gl_FragColor = vec4(col, alpha);
         }
       `,
     });
 
-    // 1. 中央圆形红绸雕塑镜面水池 (0, 0), r=19.2m（384px + 距离门控保证高帧率与清晰倒影）
-    const pondReflGeo = new THREE.CircleGeometry(SAT_META.pondRadius + 0.2, 48);
-    const pondRefl = new Reflector(pondReflGeo, {
+    // 1. Central circular red-wave sculpture mirror pond (0, 0), r=19.51m
+    const pondRefl = new Reflector(new THREE.CircleGeometry(SAT_META.pondRadius + 0.2, 56), {
       clipBias: 0.003,
       textureWidth: 384,
       textureHeight: 384,
-      color: 0x7c8e86,
+      color: 0x8ea09a,
     });
     pondRefl.rotation.x = -Math.PI / 2;
-    pondRefl.position.set(0, -0.05, 0);
+    pondRefl.position.set(0, -0.06, 0);
     this.group.add(pondRefl);
-    this.reflectors.push({ mesh: pondRefl, center: new THREE.Vector3(0, 0, 0), maxDist: 330 });
+    this.reflectors.push({ mesh: pondRefl, center: new THREE.Vector3(0, 0, 0), maxDist: 360 });
 
-    const pondTopGeo = new THREE.CircleGeometry(SAT_META.pondRadius + 0.25, 48);
+    const pondTopGeo = new THREE.CircleGeometry(SAT_META.pondRadius + 0.22, 56);
     pondTopGeo.rotateX(-Math.PI / 2);
     const pondTop = new THREE.Mesh(pondTopGeo, overlayMat);
     pondTop.position.set(0, -0.02, 0);
     this.group.add(pondTop);
 
-    // 水池花岗岩环形驳岸
-    const rimGeo = new THREE.TorusGeometry(SAT_META.pondRadius + 0.4, 0.62, 10, 64);
+    // Granite pond rim coping
+    const rimGeo = new THREE.TorusGeometry(SAT_META.pondRadius + 0.42, 0.64, 12, 72);
     rimGeo.rotateX(Math.PI / 2);
     setupCSM(pbr.granite);
     const rim = new THREE.Mesh(rimGeo, pbr.granite);
@@ -101,10 +115,10 @@ export class CampusWater {
     rim.castShadow = true;
     this.group.add(rim);
 
-    // 2. 金梭湖（有机弯湖 + 真实汉白玉拱桥满月倒影）
+    // 2. Jinshuo Lake (organic S-curved reflective lake)
     const lakePts: [number, number][] = [
-      [252, -108], [272, -106], [284, -68], [276, -24], [292, 14],
-      [286, 56], [268, 80], [246, 76], [238, 36], [248, -10], [242, -58],
+      [252, -110], [274, -108], [286, -68], [278, -24], [294, 14],
+      [288, 56], [270, 82], [246, 78], [238, 36], [248, -10], [242, -58],
     ];
     const lakeShape = new THREE.Shape();
     lakeShape.moveTo(lakePts[0][0], -lakePts[0][1]);
@@ -115,12 +129,12 @@ export class CampusWater {
       clipBias: 0.003,
       textureWidth: 384,
       textureHeight: 384,
-      color: 0x6f857b,
+      color: 0x7b8f88,
     });
     lakeRefl.rotation.x = -Math.PI / 2;
-    lakeRefl.position.y = -0.19;
+    lakeRefl.position.y = -0.20;
     this.group.add(lakeRefl);
-    this.reflectors.push({ mesh: lakeRefl, center: new THREE.Vector3(263, 0, -10), maxDist: 390 });
+    this.reflectors.push({ mesh: lakeRefl, center: new THREE.Vector3(263, 0, -10), maxDist: 420 });
 
     const lakeTopGeo = new THREE.ShapeGeometry(lakeShape, 24);
     lakeTopGeo.rotateX(-Math.PI / 2);
@@ -128,59 +142,121 @@ export class CampusWater {
     lakeTop.position.y = -0.15;
     this.group.add(lakeTop);
 
-    // 金梭湖汉白玉单孔拱桥 + 湖心草坡小岛 + 右侧亲水木平台（对齐 jinshuo.jpg）
-    this.buildArchBridge(pbr, setupCSM, 263, -8, 42, 4.4);
+    // Blender-authored ornate white Chinese marble arch bridge (matching jinshuo.jpg!)
+    const archBridge = assets.jinshuoBridge.scene.clone();
+    archBridge.position.set(263, 0, -8);
+    archBridge.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+        if (o.material instanceof THREE.MeshStandardMaterial) {
+          patchAerialFogAndGrime(o.material, { grimeHeight: 1.5, grimeStrength: 0.25, key: "jb" });
+          setupCSM(o.material);
+        }
+      }
+    });
+    this.group.add(archBridge);
 
-    // 湖心柔和绿色小半岛（自然缓冲白宿舍与湖水）
-    const islandGeo = new THREE.CylinderGeometry(8.5, 11.2, 0.72, 20);
+    // Blender-authored north timber plank walkway bridge!
+    const northBridge = assets.timberBridge.scene.clone();
+    northBridge.position.set(260, -0.12, -62);
+    northBridge.rotation.y = THREE.MathUtils.degToRad(-8);
+    northBridge.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+        if (o.material instanceof THREE.MeshStandardMaterial) {
+          patchAerialFogAndGrime(o.material, { grimeHeight: 1.1, grimeStrength: 0.25, key: "tb" });
+          setupCSM(o.material);
+        }
+      }
+    });
+    this.group.add(northBridge);
+
+    // Grassy central island & wooden boardwalk terrace on right bank
+    const islandGeo = new THREE.CylinderGeometry(8.5, 11.4, 0.78, 24);
     islandGeo.scale(1.1, 1, 2.2);
     const island = new THREE.Mesh(islandGeo, pbr.grass);
     island.position.set(279, -0.05, -46);
     island.receiveShadow = true;
     this.group.add(island);
 
-    // 右侧滨水折线木质观景平台
-    const deckR = new THREE.Mesh(new THREE.BoxGeometry(10, 0.35, 28), pbr.woodDeck);
-    deckR.position.set(283, 0.25, 18);
+    // Right-bank planked boardwalk terrace with timber posts & railings!
+    const deckR = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.35, 30), pbr.woodDeck);
+    deckR.position.set(284, 0.24, 18);
     deckR.castShadow = true;
     deckR.receiveShadow = true;
     this.group.add(deckR);
-
-    // 南端木质亲水栈道
-    const dock = new THREE.Mesh(new THREE.BoxGeometry(36, 0.35, 3.8), pbr.woodDeck);
-    dock.position.set(264, 0.42, 44);
-    dock.castShadow = true;
-    dock.receiveShadow = true;
-    this.group.add(dock);
-    for (const s of [-1.75, 1.75]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(36, 0.85, 0.16), pbr.woodDeck);
-      rail.position.set(264, 1.0, 44 + s);
-      this.group.add(rail);
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x3b2618, roughness: 0.84 });
+    const deckRail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 30), railMat);
+    deckRail.position.set(279.0, 1.15, 18);
+    this.group.add(deckRail);
+    for (let pz = 3; pz <= 33; pz += 3.0) {
+      const rp = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.95, 0.14), railMat);
+      rp.position.set(279.0, 0.72, pz);
+      this.group.add(rp);
     }
 
-    // 真实 Alpha 镂空荷叶纹理（告别卡通 Pac-Man 圆饼！）+ 粉红荷花
-    const padGeo = new THREE.PlaneGeometry(1.55, 1.55);
+    // Mossy lakeside boulders via Blender boulder_bank.glb InstancedMesh!
+    const bParts = extractMeshes(assets.boulderBank);
+    if (bParts.length) {
+      const rockMat = new THREE.MeshStandardMaterial({ color: 0x565952, roughness: 0.90 });
+      patchAerialFogAndGrime(rockMat, { grimeHeight: 0.9, grimeStrength: 0.36, key: "rk" });
+      setupCSM(rockMat);
+      const bankSpots: Array<[number, number, number, number]> = [
+        [244, -10, 0.1, 1.35], [248, -32, 0.0, 1.1], [278, -6, 0.05, 1.25],
+        [283, 36, 0.0, 1.15], [250, 26, -0.05, 1.05], [268, 72, 0.0, 1.3],
+        [248, -76, 0.0, 1.2], [280, -70, 0.0, 1.0],
+        // Pond bank edge accents
+        [-19.2, -4, 0.02, 0.55], [18.9, 6, 0.02, 0.58], [2, 19.6, 0.0, 0.45],
+      ];
+      const dm = new THREE.Object3D();
+      for (const bp of bParts) {
+        const ri = new THREE.InstancedMesh(bp.geometry, rockMat, bankSpots.length);
+        ri.castShadow = true;
+        ri.receiveShadow = true;
+        bankSpots.forEach(([x, z, y, s], i) => {
+          dm.position.set(x, y, z);
+          dm.rotation.set(0, (i * 2.1) % (Math.PI * 2), 0);
+          dm.scale.setScalar(s);
+          dm.updateMatrix();
+          ri.setMatrixAt(i, dm.matrix);
+        });
+        ri.instanceMatrix.needsUpdate = true;
+        this.group.add(ri);
+      }
+    }
+
+    // Seeded Poisson-like natural shoreline lilypad clusters (ZERO ruler-straight dotted line!)
+    let lseed = 404991;
+    const lrand = () => { lseed = (lseed * 1664525 + 1013904223) >>> 0; return lseed / 4294967296; };
+    const padGeo = new THREE.PlaneGeometry(1.42, 1.42);
     padGeo.rotateX(-Math.PI / 2);
-    const pads = new THREE.InstancedMesh(padGeo, pbr.lotusLeaf, 145);
-    const lotusGeo = new THREE.ConeGeometry(0.28, 0.36, 7);
-    lotusGeo.rotateX(Math.PI);
-    const lotusMat = new THREE.MeshStandardMaterial({ color: 0xec8ea6, roughness: 0.55 });
-    const lotus = new THREE.InstancedMesh(lotusGeo, lotusMat, 36);
+    const pads = new THREE.InstancedMesh(padGeo, pbr.lotusLeaf, 96);
+    const lotusGeo = new THREE.CircleGeometry(0.17, 7);
+    lotusGeo.rotateX(-Math.PI / 2);
+    const lotusMat = new THREE.MeshStandardMaterial({ color: 0xe69cb2, roughness: 0.65 });
+    const lotus = new THREE.InstancedMesh(lotusGeo, lotusMat, 18);
     const dm = new THREE.Object3D();
+    const clusters: Array<[number, number]> = [
+      [252, 12], [250, 26], [274, -22], [254, -38], [278, 34], [250, -68],
+    ];
     let li = 0;
-    for (let i = 0; i < 145; i++) {
-      const pz = -88 + ((i * 37) % 146);
-      const cx = 263 + Math.sin(pz * 0.025) * 12;
-      const px = cx - 12 + ((i * 53) % 24);
-      const sc = 0.58 + ((i * 19) % 10) * 0.095;
-      dm.position.set(px, -0.10, pz);
-      dm.rotation.set(0, (i * 1.7) % (Math.PI * 2), 0);
+    for (let i = 0; i < 96; i++) {
+      const [czx, czz] = clusters[i % clusters.length];
+      const ang = lrand() * Math.PI * 2;
+      const rad = Math.sqrt(lrand()) * 6.8;
+      const px = czx + Math.cos(ang) * rad;
+      const pz = czz + Math.sin(ang) * rad * 1.3;
+      const sc = 0.48 + lrand() * 0.72;
+      dm.position.set(px, -0.11, pz);
+      dm.rotation.set(0, lrand() * Math.PI * 2, 0);
       dm.scale.set(sc, 1, sc);
       dm.updateMatrix();
       pads.setMatrixAt(i, dm.matrix);
-      if (i % 4 === 0 && li < 36) {
-        dm.position.set(px + 0.25, 0.06, pz + 0.15);
-        dm.scale.setScalar(0.8 + (i % 3) * 0.18);
+      if (i % 5 === 0 && li < 18) {
+        dm.position.set(px + (lrand() - 0.5) * 0.5, -0.09, pz + (lrand() - 0.5) * 0.5);
+        dm.scale.setScalar(0.8 + lrand() * 0.4);
         dm.updateMatrix();
         lotus.setMatrixAt(li++, dm.matrix);
       }
@@ -189,10 +265,10 @@ export class CampusWater {
     lotus.instanceMatrix.needsUpdate = true;
     this.group.add(pads, lotus);
 
-    // 3. 董家塘（有机自然湖岸多边形，深度分离消除高空扇形 Z-fighting！）
+    // 3. Dongjiatang Lake (aligned with 2026 Google sat18: x≈305, z≈164)
     const djtPts: [number, number][] = [
-      [234, 152], [258, 128], [296, 122], [332, 134], [344, 162],
-      [338, 192], [312, 212], [274, 214], [240, 198], [228, 174],
+      [252, 134], [286, 118], [332, 122], [362, 144], [364, 178],
+      [340, 206], [296, 212], [260, 198], [246, 168],
     ];
     const djtShape = new THREE.Shape();
     djtShape.moveTo(djtPts[0][0], -djtPts[0][1]);
@@ -201,9 +277,8 @@ export class CampusWater {
 
     const djtBedGeo = new THREE.ShapeGeometry(djtShape, 20);
     djtBedGeo.rotateX(-Math.PI / 2);
-    const djtBed = new THREE.Mesh(djtBedGeo, new THREE.MeshStandardMaterial({ color: 0x153528, roughness: 0.96 }));
-    djtBed.position.y = -0.62;
-    this.group.add(djtBed);
+    this.group.add(new THREE.Mesh(djtBedGeo, new THREE.MeshStandardMaterial({ color: 0x0f241f, roughness: 0.96 })));
+    this.group.children[this.group.children.length - 1].position.y = -0.65;
 
     const djtTopGeo = new THREE.ShapeGeometry(djtShape, 20);
     djtTopGeo.rotateX(-Math.PI / 2);
@@ -214,72 +289,19 @@ export class CampusWater {
     scene.add(this.group);
   }
 
-  private buildArchBridge(pbr: PBRLibrary, setupCSM: (m: THREE.Material) => void, cx: number, cz: number, span: number, width: number) {
-    const br = new THREE.Group();
-    br.position.set(cx, 0, cz);
-    setupCSM(pbr.archMarble);
-
-    const shape = new THREE.Shape();
-    const hs = span * 0.5;
-    shape.moveTo(-hs, -0.6);
-    shape.lineTo(-hs, 1.15);
-    shape.quadraticCurveTo(0, 8.6, hs, 1.15);
-    shape.lineTo(hs, -0.6);
-    shape.lineTo(hs - 2.6, -0.6);
-    shape.quadraticCurveTo(0, 6.5, -(hs - 2.6), -0.6);
-    shape.closePath();
-
-    const deckGeo = new THREE.ExtrudeGeometry(shape, { depth: width, bevelEnabled: true, bevelThickness: 0.12, bevelSize: 0.08, bevelSegments: 2 });
-    deckGeo.translate(0, 0, -width * 0.5);
-    const deck = new THREE.Mesh(deckGeo, pbr.archMarble);
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    br.add(deck);
-
-    for (const s of [-width * 0.5 + 0.18, width * 0.5 - 0.18]) {
-      const curve = new THREE.QuadraticBezierCurve3(
-        new THREE.Vector3(-hs, 2.15, s),
-        new THREE.Vector3(0, 9.5, s),
-        new THREE.Vector3(hs, 2.15, s)
-      );
-      const rail = new THREE.Mesh(new THREE.TubeGeometry(curve, 28, 0.20, 6, false), pbr.archMarble);
-      rail.castShadow = true;
-      br.add(rail);
-      for (let i = 0; i <= 20; i++) {
-        const pt = curve.getPoint(i / 20);
-        const isMain = i % 5 === 0;
-        const post = new THREE.Mesh(
-          new THREE.BoxGeometry(isMain ? 0.36 : 0.18, isMain ? 1.25 : 0.96, isMain ? 0.36 : 0.18),
-          pbr.archMarble
-        );
-        post.position.set(pt.x, pt.y - (isMain ? 0.42 : 0.48), s);
-        post.castShadow = isMain;
-        br.add(post);
-      }
-    }
-    // 两端桥头踏步墩台
-    for (const side of [-1, 1]) {
-      const abut = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.8, width + 1.0), pbr.granite);
-      abut.position.set(side * (hs + 1.2), 0.25, 0);
-      abut.receiveShadow = true;
-      br.add(abut);
-    }
-    this.group.add(br);
-  }
-
   setMood(sunDir: THREE.Vector3, sunColor: THREE.Color, skyColor: THREE.Color, mood: "day" | "sunset" | "night") {
     this.uniforms.uSunDir.value.copy(sunDir);
     this.uniforms.uSunColor.value.copy(sunColor);
     this.uniforms.uSkyColor.value.copy(skyColor);
     if (mood === "day") {
-      this.uniforms.uDeepColor.value.setHex(0x13382c);
-      this.uniforms.uShallowColor.value.setHex(0x2d5e48);
+      this.uniforms.uDeepColor.value.setHex(0x10322b);
+      this.uniforms.uShallowColor.value.setHex(0x275443);
     } else if (mood === "sunset") {
-      this.uniforms.uDeepColor.value.setHex(0x1a2622);
-      this.uniforms.uShallowColor.value.setHex(0x47493d);
+      this.uniforms.uDeepColor.value.setHex(0x0c1c1b);
+      this.uniforms.uShallowColor.value.setHex(0x29332b);
     } else {
-      this.uniforms.uDeepColor.value.setHex(0x081320);
-      this.uniforms.uShallowColor.value.setHex(0x13263d);
+      this.uniforms.uDeepColor.value.setHex(0x060e19);
+      this.uniforms.uShallowColor.value.setHex(0x0f2035);
     }
   }
 

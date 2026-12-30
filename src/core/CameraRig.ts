@@ -34,7 +34,7 @@ export class CameraRig {
     this.controls = new OrbitControls(camera, dom);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.065;
-    this.controls.maxPolarAngle = Math.PI * 0.488;
+    this.controls.maxPolarAngle = Math.PI * 0.56;
     this.controls.minDistance = 10;
     this.controls.maxDistance = 980;
     this.controls.panSpeed = 1.05;
@@ -183,8 +183,8 @@ export class CameraRig {
     } else {
       this.controls.update();
       const ground = Math.max(0, sampleTerrainHeight(this.camera.position.x, this.camera.position.z));
-      if (this.camera.position.y < ground + 1.8) {
-        this.camera.position.y = ground + 1.8;
+      if (this.camera.position.y < ground + 1.65) {
+        this.camera.position.y = ground + 1.65;
       }
     }
   }

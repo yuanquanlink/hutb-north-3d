@@ -23,8 +23,8 @@ export function buildArchitecture(
   setupCSM(pbr.whiteTrim);
   setupCSM(pbr.crimsonSteel);
   setupCSM(pbr.roofSlate);
+  setupCSM(pbr.roofSolar);
 
-  // 高性能全局共享 InstancedMesh 批次（消除 4000+ 独立 BoxGeometry 与数千 Draw Calls！）
   const winUnitBatch: BoxBatch = { matrices: [] };
   const glassLitBatch: BoxBatch = { matrices: [] };
   const ledgeWhiteBatch: BoxBatch = { matrices: [] };
@@ -65,16 +65,8 @@ export function buildArchitecture(
   for (const b of RECT_BUILDINGS) {
     const groundY = Math.max(0, sampleTerrainHeight(b.x, b.z));
     const bg = buildOneBuilding(
-      b,
-      groundY,
-      pbr,
-      unitBox,
-      pushLocal,
-      winUnitBatch,
-      glassLitBatch,
-      ledgeWhiteBatch,
-      ledgeCreamBatch,
-      acBatch
+      b, groundY, pbr, unitBox, pushLocal,
+      winUnitBatch, glassLitBatch, ledgeWhiteBatch, ledgeCreamBatch, acBatch
     );
     bg.position.set(b.x, groundY, b.z);
     bg.rotation.y = THREE.MathUtils.degToRad(b.rotDeg);
@@ -82,6 +74,7 @@ export function buildArchitecture(
     if (b.id.startsWith("zhuiguang")) registerPickable(bg, "zhuiguang");
     else if (b.id.startsWith("boxue")) registerPickable(bg, "boxue");
     else if (b.id.startsWith("zhuimeng")) registerPickable(bg, "zhuimeng");
+    else if (b.id.startsWith("xiangyang")) registerPickable(bg, "xiangyang");
   }
 
   const flush = (batch: BoxBatch, mat: THREE.Material, castShadow = false, receiveShadow = false) => {
@@ -98,10 +91,8 @@ export function buildArchitecture(
   flush(glassLitBatch, pbr.glassLit, false, false);
   flush(ledgeWhiteBatch, pbr.whiteTrim, false, true);
   flush(ledgeCreamBatch, pbr.creamWall, false, true);
-
   if (acBatch.matrices.length > 0) {
-    const acMat = new THREE.MeshStandardMaterial({ color: 0xdcdcd8, roughness: 0.62, metalness: 0.25 });
-    flush(acBatch, acMat, false, false);
+    flush(acBatch, new THREE.MeshStandardMaterial({ color: 0xd8d8d4, roughness: 0.62, metalness: 0.24 }), false, false);
   }
 
   scene.add(group);
@@ -109,15 +100,8 @@ export function buildArchitecture(
 }
 
 type PushFn = (
-  batch: BoxBatch,
-  bGround: number,
-  b: RectBuildingSpec,
-  lx: number,
-  ly: number,
-  lz: number,
-  sx: number,
-  sy: number,
-  sz: number
+  batch: BoxBatch, bGround: number, b: RectBuildingSpec,
+  lx: number, ly: number, lz: number, sx: number, sy: number, sz: number
 ) => void;
 
 function buildOneBuilding(
@@ -133,25 +117,23 @@ function buildOneBuilding(
   acBatch: BoxBatch
 ): THREE.Group {
   if (b.style === "zhuimeng") {
-    return buildZhuimengTower(b, bGround, pbr, unitBox, pushLocal, winUnitBatch, glassLitBatch, ledgeWhiteBatch);
+    return buildZhuimengTower(b, bGround, pbr, unitBox, pushLocal, winUnitBatch, glassLitBatch, ledgeWhiteBatch, acBatch);
+  }
+  if (b.style === "xiangyang") {
+    return buildXiangyangTower(b, bGround, pbr, unitBox, pushLocal, winUnitBatch, glassLitBatch, ledgeWhiteBatch, acBatch);
   }
 
   const g = new THREE.Group();
   g.name = b.id;
   const floorH = b.h / b.floors;
-
   const wallMat =
-    b.style === "terracotta-teach"
-      ? pbr.terracotta
-      : b.style === "grey-teach"
-      ? pbr.panelGrey
-      : b.style === "red-dorm"
-      ? pbr.terracotta
-      : b.style === "canteen"
-      ? pbr.creamWall
-      : b.style === "midrise"
-      ? pbr.concrete
-      : pbr.whiteTrim;
+    b.style === "terracotta-teach" ? pbr.terracotta
+    : b.style === "grey-teach" ? pbr.panelGrey
+    : b.style === "red-dorm" ? pbr.terracotta
+    : b.style === "canteen" ? pbr.creamWall
+    : b.style === "midrise" ? pbr.concrete
+    : b.style === "north-solar-dorm" ? pbr.panelGrey
+    : pbr.whiteTrim;
 
   const addBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material, cast = false, recv = false) => {
     const m = new THREE.Mesh(unitBox, mat);
@@ -164,7 +146,7 @@ function buildOneBuilding(
   };
 
   addBox(b.w, b.h, b.d, 0, b.h * 0.5, 0, wallMat, true, true);
-  addBox(b.w + 0.45, 1.35, b.d + 0.45, 0, 0.67, 0, pbr.concrete, false, true);
+  addBox(b.w + 0.5, 1.4, b.d + 0.5, 0, 0.7, 0, pbr.concrete, false, true);
 
   if (b.style === "terracotta-teach" && b.w > b.d) {
     const midBandW = b.w * 0.52;
@@ -186,24 +168,13 @@ function buildOneBuilding(
   for (let f = 1; f <= b.floors; f++) {
     const fy = (f - 0.5) * floorH;
     pushLocal(ledgeTarget, bGround, b, 0, f * floorH - 0.1, 0, b.w + 0.55, 0.28, b.d + 0.55);
-
     for (const side of [-1, 1]) {
       for (let i = 0; i < colsLong; i++) {
         const lx = -b.w * 0.5 + 2.8 + ((b.w - 5.6) * (i + 0.5)) / colsLong;
-        const lit = (i * 7 + f * 13 + Math.round(b.x)) % 5 === 0;
-        pushLocal(
-          lit ? glassLitBatch : winUnitBatch,
-          bGround,
-          b,
-          lx,
-          fy + 0.1,
-          side * (b.d * 0.5 + 0.22),
-          baySpacing * 0.64,
-          floorH * 0.54,
-          0.22
-        );
-        if (b.style === "red-dorm" && i % 2 === 0 && f >= 2) {
-          pushLocal(acBatch, bGround, b, lx + baySpacing * 0.3, fy - 0.45, side * (b.d * 0.5 + 0.42), 0.72, 0.52, 0.36);
+        const lit = (i * 7 + f * 13 + Math.round(b.x)) % 4 === 0;
+        pushLocal(lit ? glassLitBatch : winUnitBatch, bGround, b, lx, fy + 0.1, side * (b.d * 0.5 + 0.22), baySpacing * 0.64, floorH * 0.54, 0.22);
+        if ((b.style === "red-dorm" || b.style === "north-solar-dorm") && i % 2 === 0 && f >= 2) {
+          pushLocal(acBatch, bGround, b, lx + baySpacing * 0.3, fy - 0.45, side * (b.d * 0.5 + 0.44), 0.72, 0.52, 0.36);
         }
       }
     }
@@ -217,7 +188,9 @@ function buildOneBuilding(
     }
   }
 
-  addBox(b.w - 1.0, 0.25, b.d - 1.0, 0, b.h + 0.05, 0, pbr.roofSlate, false, true);
+  // Solar-panel roofs on north/east dorms matching 2026 Google sat18!
+  const roofMat = b.style === "north-solar-dorm" ? pbr.roofSolar : pbr.roofSlate;
+  addBox(b.w - 1.0, 0.28, b.d - 1.0, 0, b.h + 0.06, 0, roofMat, false, true);
   const parapetMat = b.style === "terracotta-teach" ? pbr.terracottaDark : pbr.whiteTrim;
   for (const s of [-1, 1]) {
     addBox(b.w + 0.5, 1.05, 0.55, 0, b.h + 0.55, s * (b.d * 0.5), parapetMat);
@@ -249,23 +222,101 @@ function buildOneBuilding(
     sctx.font = "bold 132px 'Microsoft YaHei', sans-serif";
     sctx.textAlign = "center";
     sctx.textBaseline = "middle";
-    sctx.fillStyle = "#c42420";
+    sctx.fillStyle = "#b8201c";
     sctx.fillText("湖南工商大学", 512, 98);
     const sTex = new THREE.CanvasTexture(sc);
     sTex.colorSpace = THREE.SRGBColorSpace;
     const sMat = new THREE.MeshStandardMaterial({
-      map: sTex,
-      transparent: true,
-      alphaTest: 0.3,
-      side: THREE.DoubleSide,
-      emissive: 0xc82422,
-      emissiveIntensity: 0.25,
+      map: sTex, transparent: true, alphaTest: 0.3, side: THREE.DoubleSide,
+      emissive: 0xc82422, emissiveIntensity: 0.28,
     });
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(24, 4.5), sMat);
     sign.position.set(b.w * 0.08, b.h + 5.2, b.d * 0.46);
     g.add(sign);
   }
+  return g;
+}
 
+/**
+ * 向阳公寓 (10#学生公寓, 14F, completed Sept 2026) — modern assembled warm cream/terracotta-accent tower!
+ */
+function buildXiangyangTower(
+  b: RectBuildingSpec,
+  bGround: number,
+  pbr: PBRLibrary,
+  unitBox: THREE.BoxGeometry,
+  pushLocal: PushFn,
+  winUnitBatch: BoxBatch,
+  glassLitBatch: BoxBatch,
+  ledgeWhiteBatch: BoxBatch,
+  acBatch: BoxBatch
+): THREE.Group {
+  const g = new THREE.Group();
+  g.name = "XiangyangApartment10";
+  const addBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material, cast = false, recv = false) => {
+    const m = new THREE.Mesh(unitBox, mat);
+    m.scale.set(w, h, d);
+    m.position.set(x, y, z);
+    m.castShadow = cast;
+    m.receiveShadow = recv;
+    g.add(m);
+  };
+
+  // Main 14-story modern assembled apartment (clean warm cream precast + horizontal bands + subtle terracotta accent!)
+  const floorH = b.h / (b.floors + 0.5);
+  addBox(b.w, b.h, b.d, 0, b.h * 0.5, 0, pbr.panelGrey, true, true);
+  addBox(b.w + 0.6, 3.6, b.d + 0.6, 0, 1.8, 0, pbr.creamWall, true, true);
+
+  // Solid terracotta stucco corner/core shear walls (ZERO brick moiré aliasing!)
+  const smoothTerracotta = new THREE.MeshStandardMaterial({ color: 0xb6573b, roughness: 0.78, metalness: 0.02 });
+  for (const sx of [-b.w * 0.5 + 1.8, b.w * 0.5 - 1.8]) {
+    addBox(3.6, b.h + 1.0, b.d + 0.45, sx, b.h * 0.5 + 0.5, 0, smoothTerracotta, true, true);
+  }
+  addBox(6.8, b.h + 1.4, b.d + 0.7, 0, b.h * 0.5 + 0.7, 0, smoothTerracotta, true, true);
+
+  // End-wall vertical stairwell glazing + horizontal cream stringcourses
+  for (const s of [-1, 1]) {
+    addBox(0.32, b.h - 4.0, 4.6, s * (b.w * 0.5 + 0.16), b.h * 0.5 + 0.8, 0, pbr.windowUnit);
+    for (let f = 2; f <= b.floors; f += 2) {
+      pushLocal(ledgeWhiteBatch, bGround, b, s * (b.w * 0.5 + 0.25), f * floorH - 0.55, 0, 0.5, 0.52, b.d + 0.8);
+    }
+  }
+
+  const bayCount = 12;
+  const bayW = (b.w - 11) / bayCount;
+  for (let f = 2; f <= b.floors; f++) {
+    const fy = f * floorH;
+    // Crisp white slab band & balcony spandrel edge
+    pushLocal(ledgeWhiteBatch, bGround, b, 0, fy - 0.55, 0, b.w - 2.0, 0.52, b.d + 0.42);
+    for (let i = 0; i < bayCount; i++) {
+      const lx = -b.w * 0.5 + 5.5 + (i + 0.5) * bayW;
+      if (Math.abs(lx) < 3.9) continue;
+      const lit = (f * 7 + i * 5) % 5 === 0;
+      for (const s of [-1, 1]) {
+        pushLocal(lit ? glassLitBatch : winUnitBatch, bGround, b, lx, fy - 1.4, s * (b.d * 0.5 + 0.24), bayW * 0.66, floorH * 0.58, 0.22);
+        if (i % 2 === 1) {
+          pushLocal(acBatch, bGround, b, lx + bayW * 0.3, fy - 1.85, s * (b.d * 0.5 + 0.46), 0.72, 0.50, 0.36);
+        }
+      }
+    }
+  }
+  // Rooftop elevator core, parapet & solar roof
+  addBox(b.w - 1.4, 0.32, b.d - 1.4, 0, b.h + 0.12, 0, pbr.roofSolar, false, true);
+  addBox(b.w + 0.4, 1.35, b.d + 0.4, 0, b.h + 0.68, 0, pbr.whiteTrim, true, true);
+  addBox(11.5, 4.6, 8.6, 0, b.h + 2.3, 0, pbr.whiteTrim, true, true);
+  addBox(11.8, 0.6, 8.9, 0, b.h + 4.7, 0, pbr.terracottaDark, false, true);
+
+  // Welcoming cantilevered south entry canopy + "向阳公寓" nameplate
+  addBox(14.0, 0.9, 6.2, 0, 4.4, b.d * 0.5 + 3.0, pbr.whiteTrim, true, true);
+  for (const sx of [-5.2, 5.2]) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 4.3, 12), pbr.whiteTrim);
+    col.position.set(sx, 2.15, b.d * 0.5 + 5.2);
+    col.castShadow = true;
+    g.add(col);
+  }
+  const sign = new THREE.Mesh(new THREE.BoxGeometry(10.6, 2.3, 0.42), pbr.xiangyangSign);
+  sign.position.set(0, 5.9, b.d * 0.5 + 5.8);
+  g.add(sign);
   return g;
 }
 
@@ -277,12 +328,11 @@ function buildZhuimengTower(
   pushLocal: PushFn,
   winUnitBatch: BoxBatch,
   glassLitBatch: BoxBatch,
-  ledgeWhiteBatch: BoxBatch
+  ledgeWhiteBatch: BoxBatch,
+  acBatch: BoxBatch
 ): THREE.Group {
-  // 对齐 zhuimeng.jpg：12层平滑暖珊瑚红陶质感涂料双翼（非大红砖！）+ 洁白腰线 + 一体化切角白门厅
   const g = new THREE.Group();
   g.name = "ZhuimengDorm";
-
   const addBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material, cast = false, recv = false) => {
     const m = new THREE.Mesh(unitBox, mat);
     m.scale.set(w, h, d);
@@ -297,10 +347,8 @@ function buildZhuimengTower(
     const wingZ = s * (b.d * 0.29);
     const wingD = b.d * 0.42;
     addBox(b.w, b.h, wingD, 0, b.h * 0.5, wingZ, pbr.terracottaStucco, true, true);
-
     const bayCount = 12;
     const bayW = (b.w - 6) / bayCount;
-    // 洁白竖向框线增强现代感与 89979.jpg 立面韵律
     for (let i = 0; i <= bayCount; i += 2) {
       const lx = -b.w * 0.5 + 3 + i * bayW;
       pushLocal(ledgeWhiteBatch, bGround, b, lx, b.h * 0.5, wingZ, 0.42, b.h - 1.2, wingD + 0.36);
@@ -310,27 +358,47 @@ function buildZhuimengTower(
       pushLocal(ledgeWhiteBatch, bGround, b, 0, fy - 0.55, wingZ, b.w - 3.6, 0.68, wingD + 0.34);
       for (let i = 0; i < bayCount; i++) {
         const lx = -b.w * 0.5 + 3 + (i + 0.5) * bayW;
-        const lit = (f * 5 + i * 7 + (s > 0 ? 1 : 0)) % 6 === 0;
+        const lit = (f * 5 + i * 7 + (s > 0 ? 1 : 0)) % 5 === 0;
         pushLocal(lit ? glassLitBatch : winUnitBatch, bGround, b, lx, fy - 1.35, wingZ, bayW * 0.62, floorH * 0.52, wingD + 0.42);
+        if (f >= 2 && i % 2 === 0) {
+          pushLocal(acBatch, bGround, b, lx + bayW * 0.28, fy - 1.75, wingZ + s * (wingD * 0.5 + 0.32), 0.72, 0.52, 0.36);
+        }
+      }
+    }
+    // Recessed end-wall open horizontal gallery bands & guardrails (exact zhuimeng.jpg!)
+    for (let f = 1; f <= b.floors; f++) {
+      pushLocal(ledgeWhiteBatch, bGround, b, -b.w * 0.5 - 0.22, f * floorH - 0.55, wingZ, 0.35, 0.42, wingD - 1.6);
+      if (f >= 2) {
+        pushLocal(winUnitBatch, bGround, b, -b.w * 0.5 - 0.14, f * floorH - 1.35, wingZ, 0.24, floorH * 0.48, wingD * 0.52);
       }
     }
     addBox(b.w + 0.4, 1.45, wingD + 0.4, 0, b.h - 1.0, wingZ, pbr.whiteTrim, true, true);
   }
   addBox(b.w * 0.68, b.h - 2, b.d * 0.22, 0, (b.h - 2) * 0.5, 0, pbr.whiteTrim, true, true);
 
-  // 一体化白色大厅基座 + 大跨度挑檐雨棚（不再悬空脱离楼体！）
-  addBox(12.5, 5.8, 19.5, -b.w * 0.5 + 1.2, 2.9, 0, pbr.whiteTrim, true, true);
-  addBox(10.5, 1.2, 18.2, -b.w * 0.5 - 3.2, 6.2, 0, pbr.whiteTrim, true, true);
-  for (const cx of [-b.w * 0.5 - 6.8, -b.w * 0.5 - 2.0]) {
-    for (const cz of [-6.4, 6.4]) {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 6.0, 12), pbr.whiteTrim);
-      col.position.set(cx, 3.0, cz);
+  // Seamless cantilevered white entrance portico with 4 bold visible cylindrical columns + dark glass foyer!
+  addBox(9.2, 4.8, 15.2, -b.w * 0.5 - 1.8, 2.4, 0, pbr.whiteTrim, true, true);
+  addBox(0.4, 3.6, 10.6, -b.w * 0.5 - 6.45, 1.8, 0, pbr.glass);
+  addBox(12.2, 1.15, 19.6, -b.w * 0.5 - 6.8, 5.45, 0, pbr.whiteTrim, true, true);
+  for (const cx of [-b.w * 0.5 - 11.4, -b.w * 0.5 - 7.6]) {
+    for (const cz of [-7.4, 7.4]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.68, 5.1, 14), pbr.creamWall);
+      col.position.set(cx, 2.55, cz);
       col.castShadow = true;
+      col.receiveShadow = true;
       g.add(col);
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.35, 1.7), pbr.granite);
+      pad.position.set(cx, 0.17, cz);
+      g.add(pad);
     }
   }
-  const sign = new THREE.Mesh(new THREE.BoxGeometry(0.5, 2.5, 11.4), pbr.zhuimengSign);
-  sign.position.set(-b.w * 0.5 - 8.2, 7.6, 0);
+  const sign = new THREE.Mesh(new THREE.BoxGeometry(0.48, 2.45, 11.4), pbr.zhuimengSign);
+  sign.position.set(-b.w * 0.5 - 12.6, 7.15, 0);
   g.add(sign);
+  // Concrete forecourt apron beneath Zhuimeng connecting straight to south loop road
+  const apron = new THREE.Mesh(new THREE.BoxGeometry(36, 0.18, 42), pbr.granite);
+  apron.position.set(-b.w * 0.5 - 10, 0.06, 0);
+  apron.receiveShadow = true;
+  g.add(apron);
   return g;
 }

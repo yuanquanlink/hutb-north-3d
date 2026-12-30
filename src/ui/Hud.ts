@@ -24,8 +24,8 @@ export class CampusHud {
           <span>3D</span>
         </div>
         <div class="hud-controls">
-          <button type="button" data-mood="day" class="active">晴昼</button>
-          <button type="button" data-mood="sunset">黄昏</button>
+          <button type="button" data-mood="day">晴昼</button>
+          <button type="button" data-mood="sunset" class="active">雨后</button>
           <button type="button" data-mood="night">蓝调</button>
           <span class="hud-sep"></span>
           <button type="button" data-mode="orbit" class="active">鸟瞰</button>
@@ -40,7 +40,19 @@ export class CampusHud {
 
     this.walkHint = this.root.querySelector(".walk-hint") as HTMLDivElement;
     const presetNav = this.root.querySelector(".hud-presets") as HTMLElement;
-    const mainIds = ["overview", "west_gate", "library", "zhuiguang", "air_dome", "jinshuo", "track", "zhuimeng", "interchange"];
+    const mainIds = [
+      "avenue",
+      "overview",
+      "west_gate",
+      "library",
+      "zhuiguang",
+      "xiangyang",
+      "air_dome",
+      "jinshuo",
+      "track",
+      "zhuimeng",
+      "interchange",
+    ];
     for (const id of mainIds) {
       const p = CAMPUS_PLACES.find((item) => item.id === id);
       if (!p) continue;
@@ -48,7 +60,7 @@ export class CampusHud {
       btn.type = "button";
       btn.textContent = p.title;
       btn.dataset.place = p.id;
-      if (id === "overview") btn.classList.add("active");
+      if (id === "avenue") btn.classList.add("active");
       btn.addEventListener("click", () => {
         this.setActivePreset(p.id);
         this.handlers.onPreset(p);
